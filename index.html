@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>히라가나 배틀 - 깃허브 배포용</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&family=Kosugi+Maru&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: 'Noto Sans KR', sans-serif; background-color: #f1f5f9; overflow: hidden; height: 100vh; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+        .japanese { font-family: 'Kosugi Maru', sans-serif; }
+        .timer-bar { transition: width 10s linear; }
+        .option-btn { transition: all 0.2s; border-bottom-width: 4px; border-color: #e2e8f0; }
+        .option-btn:not(:disabled):active { transform: translateY(2px); border-bottom-width: 2px; }
+        .player-answered { border-color: #10b981 !important; background-color: #f0fdf4 !important; transform: scale(1.05); }
+        .animate-shake { animation: shake 0.3s ease-in-out; }
+        @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen">
+
+    <div id="app" class="w-full max-w-md h-[92vh] bg-white shadow-2xl relative overflow-hidden flex flex-col rounded-3xl border-4 border-gray-100">
+        <!-- 로비 -->
+        <div id="lobby-screen" class="absolute inset-0 z-50 bg-white p-6 flex flex-col items-center justify-center">
+            <h1 class="text-4xl font-black text-gray-800 mb-8">히라가나 배틀</h1>
+            <div class="w-full space-y-4">
+                <input type="text" id="nickname-input" placeholder="닉네임" class="w-full p-4 bg-gray-50 border-2 rounded-2xl font-bold">
+                <input type="number" id="room-input" placeholder="방 번호 (4자리)" class="w-full p-4 bg-gray-50 border-2 rounded-2xl font-bold text-center text-2xl">
+                <button id="join-btn" onclick="joinGame()" class="w-full bg-blue-600 text-white font-black py-5 rounded-2xl text-xl shadow-[0_6px_0_rgb(37,99,235)] active:translate-y-1 active:shadow-none">방 입장 / 만들기</button>
+            </div>
+            <p class="text-xs text-gray-400 mt-10 text-center leading-relaxed">
+                ※ 깃허브 배포 시 본인의 Firebase Config를<br>코드의 'firebaseConfig' 변수에 넣어야 작동합니다.
+            </p>
+        </div>
+
+        <!-- 대기실 -->
+        <div id="waiting-screen" class="hidden absolute inset-0 z-40 bg-white p-6 flex flex-col items-center justify-center">
+            <div class="text-center mb-8">
+                <p class="text-blue-500 font-bold mb-2">Room Code</p>
+                <p id="display-room-id" class="text-4xl font-black text-blue-700 tracking-widest">----</p>
+            </div>
+            <div id="waiting-players" class="w-full grid grid-cols-2 gap-3 mb-8"></div>
+            <button id="start-btn" onclick="requestStart()" class="hidden w-full bg-green-500 text-white font-black py-5 rounded-2xl text-xl shadow-[0_6px_0_rgb(34,197,94)] active:translate-y-1 active:shadow-none">게임 시작</button>
+            <p id="wait-msg" class="text-gray-400 font-bold animate-pulse">방장의 시작을 기다리는 중...</p>
+        </div>
+
+        <!-- 게임 화면 -->
+        <div id="game-screen" class="hidden flex-1 flex flex-col p-6 bg-white">
+            <div class="flex justify-between items-center mb-6">
+                <div id="current-stage-display" class="text-2xl font-black text-blue-600">1 / 30</div>
+                <div class="w-32 h-3 bg-gray-100 rounded-full overflow-hidden">
+                    <div id="timer-fill" class="timer-bar h-full bg-red-500 w-full"></div>
+                </div>
+            </div>
+            <div class="flex-1 flex flex-col items-center justify-center text-center">
+                <p id="question-text" class="text-gray-400 font-bold mb-2"></p>
+                <div id="word-display" class="japanese text-7xl font-black text-gray-800 mb-10"></div>
+                <div id="options-grid" class="grid grid-cols-1 gap-3 w-full"></div>
+            </div>
+            <div id="battle-status" class="grid grid-cols-4 gap-2 pt-4 mt-6 border-t-2"></div>
+        </div>
+
+        <!-- 결과 -->
+        <div id="result-screen" class="hidden absolute inset-0 z-[60] bg-white flex flex-col items-center justify-center p-8">
+            <h2 class="text-3xl font-black mb-8 italic">BATTLE OVER</h2>
+            <div id="ranking-list" class="w-full space-y-2 mb-8"></div>
+            <button onclick="location.reload()" class="w-full bg-gray-800 text-white py-5 rounded-2xl font-black">다시 하기</button>
+        </div>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot, updateDoc, arrayUnion } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+
+        // --- 중요: 깃허브 배포 시 본인의 Firebase 콘솔 설정값으로 교체하세요 ---
+        let firebaseConfig = {};
+        try {
+            firebaseConfig = JSON.parse(__firebase_config);
+        } catch (e) {
+            // 본인의 설정을 여기에 넣으세요 (예: {apiKey: "...", ...})
+            firebaseConfig = { apiKey: "", authDomain: "", projectId: "", storageBucket: "", messagingSenderId: "", appId: "" };
+        }
+        
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'hiragana-battle-prod';
+
+        const stages = [
+            { q: "장음(ちょうおん)이 있는가?", word: "おねえさん", answer: "있음", options: ["있음", "없음"] },
+            { q: "박자는 몇 박?", word: "せんせい", answer: "4박", options: ["3박", "4박"] },
+            { q: "촉음(っ) 발음은?", word: "ざっし", answer: "[s] [ㅅ]", options: ["[k] [ㄱ]", "[s] [ㅅ]"] },
+            { q: "박자는 몇 박?", word: "えき", answer: "2박", options: ["2박", "3박"] },
+            { q: "장음(ちょうおん)이 있는가?", word: "びょういん", answer: "있음", options: ["있음", "없음"] },
+            { q: "박자는 몇 박?", word: "じしょ", answer: "2박", options: ["2박", "3박"] },
+            { q: "장음(ちょうおん)이 있는가?", word: "がっこう", answer: "있음", options: ["있음", "없음"] },
+            { q: "박자는 몇 박?", word: "おとうさん", answer: "5박", options: ["4박", "5박"] },
+            { q: "촉음(っ) 발음은?", word: "きって", answer: "[t] [ㄷ]", options: ["[k] [ㄱ]", "[t] [ㄷ]"] },
+            { q: "박자는 몇 박?", word: "おちゃ", answer: "2박", options: ["2박", "3박"] }
+        ];
+
+        let user = null;
+        let myName = "";
+        let roomId = "";
+        let gameData = null;
+        let hasAnswered = false;
+        let lastSyncStage = -1;
+
+        signInAnonymously(auth).then(res => { user = res.user; });
+
+        window.joinGame = async () => {
+            const nick = document.getElementById('nickname-input').value.trim();
+            const rId = document.getElementById('room-input').value.trim();
+            if(!nick || !rId || !user) return;
+
+            myName = nick;
+            roomId = rId;
+            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId);
+            
+            const snap = await getDoc(roomRef);
+            if(!snap.exists()) {
+                await setDoc(roomRef, {
+                    hostId: user.uid,
+                    status: 'waiting',
+                    stage: 0,
+                    players: [{ id: user.uid, name: myName, score: 0 }],
+                    stageWinner: null,
+                    lastUpdate: Date.now()
+                });
+            } else {
+                if(snap.data().status !== 'waiting') return;
+                await updateDoc(roomRef, { players: arrayUnion({ id: user.uid, name: myName, score: 0 }) });
+            }
+
+            document.getElementById('lobby-screen').classList.add('hidden');
+            document.getElementById('waiting-screen').classList.remove('hidden');
+            document.getElementById('display-room-id').innerText = roomId;
+
+            onSnapshot(roomRef, (s) => {
+                if(!s.exists()) return;
+                gameData = s.data();
+                render();
+            });
+        };
+
+        window.requestStart = async () => {
+            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId);
+            await updateDoc(roomRef, { status: 'playing', stage: 0 });
+        };
+
+        function render() {
+            if(gameData.status === 'waiting') {
+                document.getElementById('waiting-players').innerHTML = gameData.players.map(p => `
+                    <div class="p-3 bg-gray-50 rounded-xl font-bold text-center">${p.name} ${p.id === gameData.hostId ? '👑' : ''}</div>
+                `).join('');
+                if(user.uid === gameData.hostId) {
+                    document.getElementById('start-btn').classList.remove('hidden');
+                    document.getElementById('wait-msg').classList.add('hidden');
+                }
+            } else if(gameData.status === 'playing') {
+                document.getElementById('waiting-screen').classList.add('hidden');
+                document.getElementById('game-screen').classList.remove('hidden');
+                
+                if(lastSyncStage !== gameData.stage) {
+                    lastSyncStage = gameData.stage;
+                    hasAnswered = false;
+                    setupQuestion();
+                }
+                updateStatus();
+            } else if(gameData.status === 'finished') {
+                showResult();
+            }
+        }
+
+        function setupQuestion() {
+            const s = stages[gameData.stage];
+            document.getElementById('current-stage-display').innerText = `${gameData.stage + 1} / ${stages.length}`;
+            document.getElementById('question-text').innerText = s.q;
+            document.getElementById('word-display').innerText = s.word;
+            
+            const grid = document.getElementById('options-grid');
+            grid.innerHTML = "";
+            s.options.forEach(o => {
+                const b = document.createElement('button');
+                b.className = "option-btn w-full bg-white border-2 py-5 rounded-2xl text-xl font-black";
+                b.innerText = o;
+                b.onclick = () => checkAnswer(o, b);
+                grid.appendChild(b);
+            });
+            
+            const f = document.getElementById('timer-fill');
+            f.style.transition = "none"; f.style.width = "100%";
+            setTimeout(() => { f.style.transition = "width 10s linear"; f.style.width = "0%"; }, 50);
+        }
+
+        async function checkAnswer(val, btn) {
+            if(hasAnswered || gameData.stageWinner) return;
+            if(val === stages[gameData.stage].answer) {
+                hasAnswered = true;
+                btn.classList.add('bg-green-100', 'border-green-500');
+                const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId);
+                const newPlayers = gameData.players.map(p => p.id === user.uid ? {...p, score: p.score + 10} : p);
+                await updateDoc(roomRef, { stageWinner: user.uid, players: newPlayers });
+                
+                // 정답자가 있으면 1초 뒤에 다음 문제로
+                setTimeout(goToNext, 1000);
+            } else {
+                btn.classList.add('animate-shake', 'border-red-500');
+            }
+        }
+
+        async function goToNext() {
+            // 방장만 다음 스테이지 권한 가짐
+            if(user.uid !== gameData.hostId) return;
+            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId);
+            if(gameData.stage < stages.length - 1) {
+                await updateDoc(roomRef, { stage: gameData.stage + 1, stageWinner: null });
+            } else {
+                await updateDoc(roomRef, { status: 'finished' });
+            }
+        }
+
+        function updateStatus() {
+            document.getElementById('battle-status').innerHTML = gameData.players.map(p => `
+                <div class="p-2 border-2 rounded-xl text-center ${p.id === gameData.stageWinner ? 'player-answered' : 'bg-gray-50'}">
+                    <p class="text-[10px] font-bold text-gray-400">${p.name}</p>
+                    <p class="font-black">${p.score}</p>
+                </div>
+            `).join('');
+        }
+
+        function showResult() {
+            document.getElementById('game-screen').classList.add('hidden');
+            document.getElementById('result-screen').classList.remove('hidden');
+            const sorted = [...gameData.players].sort((a,b) => b.score - a.score);
+            document.getElementById('ranking-list').innerHTML = sorted.map((p, i) => `
+                <div class="flex justify-between p-4 bg-gray-50 rounded-2xl font-bold">
+                    <span>${i+1}위 ${p.name}</span>
+                    <span class="text-blue-600">${p.score}점</span>
+                </div>
+            `).join('');
+        }
+    </script>
+</body>
+</html>
